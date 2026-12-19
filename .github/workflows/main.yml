@@ -13,13 +13,13 @@ jobs:
 
     steps:
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Setup Android
-        uses: android-actions/setup-android@v3
+        run: echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
 
       - name: Install Android SDK
         run: |
@@ -578,4 +578,346 @@ jobs:
                   if (!n.trash) {
                       TextView star = action(
                           n.favorite ? "★" : "☆", 23,
-             
+                          n.favorite ? color("#EBAA33") : muted
+                      );
+
+                      star.setContentDescription("Избранное");
+
+                      star.setOnClickListener(v -> {
+                          n.favorite = !n.favorite;
+                          persist();
+                          refresh();
+                      });
+
+                      first.addView(star, lp(dp(46), dp(46)));
+                  }
+
+                  c.addView(first);
+
+                  if (!n.body.trim().isEmpty()) {
+                      TextView preview = label(
+                          n.body.trim(), 15, muted, false
+                      );
+
+                      preview.setMaxLines(3);
+                      preview.setEllipsize(TextUtils.TruncateAt.END);
+                      preview.setLineSpacing(dp(3), 1f);
+
+                      c.addView(preview);
+                      gap(c, 13);
+                  } else {
+                      gap(c, 8);
+                  }
+
+                  TextView time = label(
+                      formattedDate(n.date), 12, muted, false
+                  );
+
+                  c.addView(time);
+
+                  c.setOnClickListener(v -> {
+                      if (n.trash) trashMenu(n);
+                      else editor(n, false);
+                  });
+
+                  c.setOnLongClickListener(v -> {
+                      if (n.trash) trashMenu(n);
+                      else moveToTrash(n);
+                      return true;
+                  });
+
+                  list.addView(c, lp(-1, -2));
+                  gap(list, 12);
+              }
+
+              private void editor(Note n, boolean fresh) {
+                  hideKeyboard();
+                  editing = true;
+                  active = n;
+
+                  LinearLayout root = column();
+                  root.setBackgroundColor(bg);
+                  root.setPadding(dp(18), dp(12), dp(18), dp(12));
+
+                  LinearLayout toolbar = row();
+
+                  TextView back = action("←", 27, accent);
+                  back.setContentDescription("Назад");
+                  back.setOnClickListener(v -> leaveEditor());
+                  toolbar.addView(back, lp(dp(48), dp(48)));
+
+                  TextView save = action("Готово", 15, accent);
+                  save.setOnClickListener(v -> leaveEditor());
+                  toolbar.addView(save, flexible());
+
+                  TextView star = action(
+                      n.favorite ? "★" : "☆", 25,
+                      n.favorite ? color("#EBAA33") : muted
+                  );
+
+                  star.setOnClickListener(v -> {
+                      n.favorite = !n.favorite;
+                      star.setText(n.favorite ? "★" : "☆");
+                      star.setTextColor(
+                          n.favorite ? color("#EBAA33") : muted
+                      );
+                      saveEditor();
+                  });
+
+                  toolbar.addView(star, lp(dp(48), dp(48)));
+
+                  TextView menu = action("⋮", 28, ink);
+                  menu.setContentDescription("Меню");
+
+                  menu.setOnClickListener(v -> {
+                      PopupMenu p = new PopupMenu(this, menu);
+                      p.getMenu().add(0, 1, 0, "Поделиться");
+                      p.getMenu().add(0, 2, 1, "Переместить в корзину");
+
+                      p.setOnMenuItemClickListener(item -> {
+                          if (item.getItemId() == 1) {
+                              Intent send = new Intent(Intent.ACTION_SEND);
+                              send.setType("text/plain");
+                              send.putExtra(
+                                  Intent.EXTRA_TEXT,
+                                  title.getText().toString() + "\n\n" +
+                                  body.getText().toString()
+                              );
+                              startActivity(Intent.createChooser(
+                                  send, "Поделиться заметкой"
+                              ));
+                          } else {
+                              saveEditor();
+                              if (notes.contains(n)) moveToTrash(n);
+                              else leaveEditor();
+                          }
+
+                          return true;
+                      });
+
+                      p.show();
+                  });
+
+                  toolbar.addView(menu, lp(dp(44), dp(48)));
+                  root.addView(toolbar);
+                  gap(root, 12);
+
+                  title = field("Заголовок", 27);
+                  title.setTypeface(Typeface.DEFAULT_BOLD);
+                  title.setSingleLine(true);
+                  title.setImeOptions(EditorInfo.IME_ACTION_NEXT);
+                  title.setText(n.title);
+                  root.addView(title, lp(-1, -2));
+
+                  TextView date = label(
+                      formattedDate(n.date), 12, muted, false
+                  );
+
+                  root.addView(date);
+                  gap(root, 16);
+
+                  body = field("Начните писать...", 18);
+                  body.setGravity(Gravity.TOP | Gravity.START);
+                  body.setInputType(
+                      InputType.TYPE_CLASS_TEXT |
+                      InputType.TYPE_TEXT_FLAG_MULTI_LINE |
+                      InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                  );
+
+                  body.setSingleLine(false);
+                  body.setLineSpacing(dp(5), 1f);
+                  body.setText(n.body);
+
+                  root.addView(body,
+                      new LinearLayout.LayoutParams(-1, 0, 1f)
+                  );
+
+                  count = label("", 12, muted, false);
+                  count.setGravity(Gravity.END);
+                  root.addView(count, lp(-1, dp(25)));
+
+                  updateCount();
+
+                  Watcher watcher = new Watcher() {
+                      @Override
+                      public void afterTextChanged(Editable s) {
+                          updateCount();
+                          handler.removeCallbacks(saveLater);
+                          handler.postDelayed(saveLater, 400);
+                      }
+                  };
+
+                  title.addTextChangedListener(watcher);
+                  body.addTextChangedListener(watcher);
+
+                  setContentView(root);
+
+                  if (fresh) {
+                      title.requestFocus();
+
+                      title.postDelayed(() -> {
+                          if (!editing || active != n) return;
+                          InputMethodManager im = (InputMethodManager)
+                              getSystemService(INPUT_METHOD_SERVICE);
+                          im.showSoftInput(title, InputMethodManager.SHOW_IMPLICIT);
+                      }, 250);
+                  } else {
+                      body.requestFocus();
+                      body.setSelection(body.getText().length());
+                  }
+              }
+
+              private void updateCount() {
+                  count.setText(
+                      "Символов: " +
+                      (title.getText().length() + body.getText().length())
+                  );
+              }
+
+              private void saveEditor() {
+                  if (!editing || active == null) return;
+
+                  String newTitle = title.getText().toString();
+                  String newBody = body.getText().toString();
+
+                  boolean exists = notes.contains(active);
+
+                  if (!exists &&
+                      newTitle.trim().isEmpty() &&
+                      newBody.trim().isEmpty()) {
+                      return;
+                  }
+
+                  if (!newTitle.equals(active.title) ||
+                      !newBody.equals(active.body)) {
+                      active.date = System.currentTimeMillis();
+                  }
+
+                  active.title = newTitle;
+                  active.body = newBody;
+
+                  if (!exists) notes.add(active);
+
+                  persist();
+              }
+
+              private void leaveEditor() {
+                  saveEditor();
+                  home();
+              }
+
+              private AlertDialog.Builder dialog() {
+                  return new AlertDialog.Builder(
+                      this,
+                      dark
+                          ? android.R.style.Theme_Material_Dialog_Alert
+                          : android.R.style.Theme_Material_Light_Dialog_Alert
+                  );
+              }
+
+              private void moveToTrash(Note n) {
+                  dialog()
+                      .setTitle("Удалить заметку?")
+                      .setMessage("Её можно будет восстановить из корзины.")
+                      .setNegativeButton("Отмена", null)
+                      .setPositiveButton("В корзину", (d, w) -> {
+                          if (editing) saveEditor();
+
+                          n.trash = true;
+                          persist();
+                          home();
+                          toast("Заметка перемещена в корзину");
+                      })
+                      .show();
+              }
+
+              private void trashMenu(Note n) {
+                  dialog()
+                      .setTitle("Заметка в корзине")
+                      .setItems(
+                          new String[]{"Восстановить", "Удалить навсегда"},
+                          (d, which) -> {
+                              if (which == 0) {
+                                  n.trash = false;
+                                  persist();
+                                  refresh();
+                                  toast("Заметка восстановлена");
+                              } else {
+                                  dialog()
+                                      .setTitle("Удалить навсегда?")
+                                      .setMessage("Это действие нельзя отменить.")
+                                      .setNegativeButton("Отмена", null)
+                                      .setPositiveButton("Удалить", (x, y) -> {
+                                          notes.remove(n);
+                                          persist();
+                                          refresh();
+                                      })
+                                      .show();
+                              }
+                          }
+                      )
+                      .show();
+              }
+
+              @Override
+              protected void onPause() {
+                  handler.removeCallbacks(saveLater);
+                  saveEditor();
+                  super.onPause();
+              }
+
+              @Override
+              protected void onSaveInstanceState(Bundle state) {
+                  saveEditor();
+
+                  if (editing && active != null) {
+                      state.putString("active", active.id);
+                  }
+
+                  super.onSaveInstanceState(state);
+              }
+
+              @Override
+              protected void onDestroy() {
+                  handler.removeCallbacks(saveLater);
+                  super.onDestroy();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (editing) {
+                      leaveEditor();
+                  } else if (tab != 0) {
+                      tab = 0;
+                      home();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+
+              private abstract static class Watcher implements TextWatcher {
+                  @Override
+                  public void beforeTextChanged(
+                      CharSequence s, int start, int count, int after
+                  ) {}
+
+                  @Override
+                  public void onTextChanged(
+                      CharSequence s, int start, int before, int count
+                  ) {}
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          gradle :app:assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk LumiNote-v0.1.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumiNote-Android
+          path: LumiNote-v0.1.apk
+          if-no-files-found: error
+          retention-days: 30
