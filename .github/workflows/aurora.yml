@@ -1,0 +1,3366 @@
+name: LumiNote Aurora 1.0
+
+on:
+  push:
+    paths:
+      - '.github/workflows/aurora.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android
+        run: echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+
+      - name: Install SDK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create Android project
+        run: |
+          mkdir -p app/src/main/java/com/lumi/aurora
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/assets
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "LumiNoteAurora"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.lumi.aurora'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.lumi.aurora'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 10
+                  versionName '1.0 Preview'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="LumiNote Aurora"
+                  android:allowBackup="false"
+                  android:usesCleartextTraffic="false"
+                  android:icon="@drawable/aurora"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/drawable/aurora.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path android:fillColor="#7662E9"
+                  android:pathData="M0,0H108V108H0Z"/>
+              <path android:fillColor="#9485FC"
+                  android:pathData="M0,90L108,10V108H0Z"/>
+              <path android:fillColor="#DDD6FF"
+                  android:pathData="M23,28Q23,20 31,20H71Q79,20 79,28V77Q79,85 71,85H31Q23,85 23,77Z"/>
+              <path android:fillColor="#FFFFFF"
+                  android:pathData="M31,33Q31,25 39,25H77Q85,25 85,33V80Q85,88 77,88H39Q31,88 31,80Z"/>
+              <path android:fillColor="#7964E9"
+                  android:pathData="M42,41H73V46H42Z M42,53H73V58H42Z M42,65H63V70H42Z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/java/com/lumi/aurora/MainActivity.java <<'EOF'
+          package com.lumi.aurora;
+
+          import android.app.*;
+          import android.os.*;
+          import android.content.*;
+          import android.graphics.*;
+          import android.net.Uri;
+          import android.view.*;
+          import android.webkit.*;
+          import android.widget.Toast;
+          import android.util.AtomicFile;
+          import android.util.Base64;
+
+          import java.io.*;
+          import java.nio.charset.StandardCharsets;
+
+          import org.json.JSONObject;
+
+          public class MainActivity extends Activity {
+
+              private WebView web;
+              private AtomicFile storage;
+              private final Object lock = new Object();
+
+              private static final int PHOTO = 101;
+              private static final int EXPORT = 102;
+              private static final int IMPORT = 103;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+
+                  storage = new AtomicFile(
+                      new File(getFilesDir(), "aurora.json")
+                  );
+
+                  web = new WebView(this);
+                  web.setBackgroundColor(Color.parseColor("#F6F6FB"));
+
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(false);
+                  s.setAllowFileAccess(false);
+                  s.setAllowContentAccess(false);
+                  s.setBlockNetworkLoads(true);
+                  s.setJavaScriptCanOpenWindowsAutomatically(false);
+                  s.setSupportMultipleWindows(false);
+                  s.setDefaultTextEncodingName("UTF-8");
+                  s.setTextZoom(100);
+
+                  web.setWebChromeClient(new WebChromeClient());
+
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(
+                          WebView view, WebResourceRequest request
+                      ) {
+                          return true;
+                      }
+
+                      @Override
+                      public boolean shouldOverrideUrlLoading(
+                          WebView view, String url
+                      ) {
+                          return true;
+                      }
+                  });
+
+                  web.addJavascriptInterface(new Bridge(), "Native");
+
+                  setContentView(web);
+
+                  try {
+                      String page = read(
+                          getAssets().open("index.html"),
+                          2000000
+                      );
+
+                      web.loadDataWithBaseURL(
+                          "https://aurora.invalid/",
+                          page,
+                          "text/html",
+                          "UTF-8",
+                          null
+                      );
+                  } catch (Exception e) {
+                      message("Ошибка загрузки интерфейса");
+                  }
+              }
+
+              private String read(InputStream input, int limit)
+                  throws IOException {
+
+                  if (input == null) throw new IOException();
+
+                  try (InputStream in = input;
+                       ByteArrayOutputStream out =
+                           new ByteArrayOutputStream()) {
+
+                      byte[] buffer = new byte[8192];
+                      int total = 0;
+                      int count;
+
+                      while ((count = in.read(buffer)) != -1) {
+                          total += count;
+
+                          if (total > limit) {
+                              throw new IOException("File too large");
+                          }
+
+                          out.write(buffer, 0, count);
+                      }
+
+                      return new String(
+                          out.toByteArray(),
+                          StandardCharsets.UTF_8
+                      );
+                  }
+              }
+
+              private String loadData() throws IOException {
+                  synchronized (lock) {
+                      try {
+                          return read(storage.openRead(), 32000000);
+                      } catch (FileNotFoundException e) {
+                          return "";
+                      }
+                  }
+              }
+
+              private boolean saveData(String data) {
+                  synchronized (lock) {
+                      FileOutputStream out = null;
+
+                      try {
+                          byte[] bytes =
+                              data.getBytes(StandardCharsets.UTF_8);
+
+                          if (bytes.length > 30000000) return false;
+
+                          new JSONObject(data);
+
+                          out = storage.startWrite();
+                          out.write(bytes);
+                          storage.finishWrite(out);
+                          return true;
+
+                      } catch (Exception e) {
+                          if (out != null) storage.failWrite(out);
+                          return false;
+                      }
+                  }
+              }
+
+              private void message(String text) {
+                  runOnUiThread(() -> Toast.makeText(
+                      this, text, Toast.LENGTH_SHORT
+                  ).show());
+              }
+
+              private void javascript(String code) {
+                  runOnUiThread(() -> web.evaluateJavascript(code, null));
+              }
+
+              public class Bridge {
+
+                  @JavascriptInterface
+                  public String load() {
+                      try {
+                          return loadData();
+                      } catch (Exception e) {
+                          return "#ERROR";
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public boolean save(String data) {
+                      return saveData(data);
+                  }
+
+                  @JavascriptInterface
+                  public void bars(String color, boolean light) {
+                      runOnUiThread(() -> {
+                          try {
+                              int c = Color.parseColor(color);
+                              getWindow().setStatusBarColor(c);
+                              getWindow().setNavigationBarColor(c);
+
+                              int f = 0;
+
+                              if (light) {
+                                  f |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+
+                                  if (Build.VERSION.SDK_INT >= 26) {
+                                      f |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                                  }
+                              }
+
+                              getWindow().getDecorView()
+                                  .setSystemUiVisibility(f);
+
+                          } catch (Exception ignored) {}
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void photo() {
+                      runOnUiThread(() -> {
+                          Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                          i.addCategory(Intent.CATEGORY_OPENABLE);
+                          i.setType("image/*");
+
+                          try {
+                              startActivityForResult(i, PHOTO);
+                          } catch (Exception e) {
+                              message("Не удалось открыть галерею");
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void exportNotes() {
+                      runOnUiThread(() -> {
+                          Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                          i.addCategory(Intent.CATEGORY_OPENABLE);
+                          i.setType("application/json");
+                          i.putExtra(Intent.EXTRA_TITLE,
+                              "LumiNote-Aurora-" +
+                              System.currentTimeMillis() + ".json");
+
+                          try {
+                              startActivityForResult(i, EXPORT);
+                          } catch (Exception e) {
+                              message("Не удалось открыть выбор файла");
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void importNotes() {
+                      runOnUiThread(() -> {
+                          Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                          i.addCategory(Intent.CATEGORY_OPENABLE);
+                          i.setType("*/*");
+
+                          try {
+                              startActivityForResult(i, IMPORT);
+                          } catch (Exception e) {
+                              message("Не удалось открыть выбор файла");
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void share(String text) {
+                      runOnUiThread(() -> {
+                          Intent i = new Intent(Intent.ACTION_SEND);
+                          i.setType("text/plain");
+
+                          i.putExtra(Intent.EXTRA_TEXT,
+                              text.substring(0, Math.min(text.length(), 60000))
+                          );
+
+                          try {
+                              startActivity(Intent.createChooser(
+                                  i, "Поделиться заметкой"
+                              ));
+                          } catch (Exception e) {
+                              message("Нет подходящего приложения");
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void closeApp() {
+                      runOnUiThread(() -> finish());
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(
+                  int request, int result, Intent intent
+              ) {
+                  super.onActivityResult(request, result, intent);
+
+                  if (result != RESULT_OK ||
+                      intent == null ||
+                      intent.getData() == null) return;
+
+                  Uri uri = intent.getData();
+
+                  new Thread(() -> {
+                      try {
+                          if (request == EXPORT) {
+                              String data = loadData();
+
+                              if (data.isEmpty()) throw new IOException();
+
+                              try (OutputStream out =
+                                  getContentResolver().openOutputStream(
+                                      uri, "wt"
+                                  )) {
+                                  if (out == null) throw new IOException();
+
+                                  out.write(
+                                      data.getBytes(StandardCharsets.UTF_8)
+                                  );
+                              }
+
+                              message("Резервная копия сохранена");
+                          }
+
+                          if (request == IMPORT) {
+                              String data = read(
+                                  getContentResolver()
+                                      .openInputStream(uri),
+                                  30000000
+                              );
+
+                              new JSONObject(data);
+
+                              javascript(
+                                  "receiveBackup(" +
+                                  JSONObject.quote(data) + ")"
+                              );
+                          }
+
+                          if (request == PHOTO) {
+                              BitmapFactory.Options o =
+                                  new BitmapFactory.Options();
+
+                              o.inJustDecodeBounds = true;
+
+                              try (InputStream in =
+                                  getContentResolver().openInputStream(uri)) {
+                                  BitmapFactory.decodeStream(in, null, o);
+                              }
+
+                              int size = 1;
+
+                              while (Math.max(o.outWidth, o.outHeight)
+                                  / size > 1400) {
+                                  size *= 2;
+                              }
+
+                              o.inJustDecodeBounds = false;
+                              o.inSampleSize = size;
+
+                              Bitmap bitmap;
+
+                              try (InputStream in =
+                                  getContentResolver().openInputStream(uri)) {
+                                  bitmap = BitmapFactory.decodeStream(
+                                      in, null, o
+                                  );
+                              }
+
+                              if (bitmap == null) throw new IOException();
+
+                              ByteArrayOutputStream b =
+                                  new ByteArrayOutputStream();
+
+                              bitmap.compress(
+                                  Bitmap.CompressFormat.JPEG, 78, b
+                              );
+
+                              bitmap.recycle();
+
+                              String image = Base64.encodeToString(
+                                  b.toByteArray(), Base64.NO_WRAP
+                              );
+
+                              javascript(
+                                  "receivePhoto('data:image/jpeg;base64," +
+                                  image + "')"
+                              );
+                          }
+
+                      } catch (Exception e) {
+                          message("Не удалось обработать файл");
+                      }
+                  }).start();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  javascript("goBack()");
+              }
+
+              @Override
+              protected void onPause() {
+                  javascript("flush()");
+                  super.onPause();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (web != null) web.destroy();
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Create Aurora interface
+        run: |
+          cat > app/src/main/assets/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html lang="ru">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport"
+            content="width=device-width,initial-scale=1,viewport-fit=cover">
+          <meta http-equiv="Content-Security-Policy"
+            content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
+          <style>
+          :root{
+            --bg:#f5f5fa;
+            --card:#ffffff;
+            --text:#242438;
+            --muted:#838399;
+            --line:#e9e9f1;
+            --accent:#7864ed;
+            --soft:#ede9ff;
+            --danger:#e65b67;
+            --radius:20px;
+            --font:system-ui,sans-serif;
+            --size:18px;
+            --spacing:1.65;
+            --lines:3;
+          }
+
+          *{
+            box-sizing:border-box;
+            -webkit-tap-highlight-color:transparent;
+          }
+
+          body{
+            margin:0;
+            background:var(--bg);
+            color:var(--text);
+            font-family:system-ui,sans-serif;
+            font-size:15px;
+            overscroll-behavior:none;
+          }
+
+          body.dark{
+            --bg:#14151d;
+            --card:#20212d;
+            --text:#f0eff9;
+            --line:#30313f;
+            --muted:#aaaabd;
+          }
+
+          body.amoled{
+            --bg:#000;
+            --card:#101014;
+            --text:#f6f6fa;
+            --line:#26262c;
+            --muted:#a5a5b0;
+          }
+
+          button,input,select,textarea{
+            font:inherit;
+            color:inherit;
+          }
+
+          button{
+            border:0;
+            background:none;
+            cursor:pointer;
+            padding:0;
+          }
+
+          button:active,.note:active{
+            opacity:.68;
+            transform:scale(.98);
+          }
+
+          input,select,textarea{
+            border:0;
+            outline:0;
+            background:transparent;
+            min-width:0;
+          }
+
+          input::placeholder,textarea::placeholder{
+            color:var(--muted);
+          }
+
+          svg{
+            width:23px;
+            height:23px;
+            flex-shrink:0;
+            vertical-align:middle;
+            fill:none;
+            stroke:currentColor;
+            stroke-width:1.8;
+            stroke-linecap:round;
+            stroke-linejoin:round;
+          }
+
+          .ic{
+            display:inline-flex;
+            align-items:center;
+            justify-content:center;
+            width:44px;
+            height:44px;
+            border-radius:14px;
+            flex-shrink:0;
+          }
+
+          .ic:active{
+            background:var(--soft);
+          }
+
+          .flex{
+            display:flex;
+            align-items:center;
+            gap:9px;
+          }
+
+          .grow{
+            flex:1;
+            min-width:0;
+          }
+
+          .muted{
+            color:var(--muted);
+          }
+
+          .accent{
+            color:var(--accent);
+          }
+
+          .danger{
+            color:var(--danger)!important;
+          }
+
+          .small{
+            font-size:12px;
+          }
+
+          .screen{
+            display:none;
+            height:100dvh;
+            height:100vh;
+            flex-direction:column;
+          }
+
+          @supports(height:100dvh){
+            .screen{
+              height:100dvh;
+            }
+          }
+
+          .screen.active{
+            display:flex;
+            animation:show .22s ease;
+          }
+
+          @keyframes show{
+            from{opacity:.3;transform:translateY(8px)}
+            to{opacity:1;transform:translateY(0)}
+          }
+
+          body.noanim *{
+            animation:none!important;
+            transition:none!important;
+          }
+
+          .top{
+            display:flex;
+            align-items:center;
+            min-height:64px;
+            padding:8px 13px;
+            gap:3px;
+            flex-shrink:0;
+          }
+
+          .brand{
+            display:flex;
+            align-items:center;
+            gap:6px;
+            font-size:18px;
+            font-weight:750;
+            letter-spacing:-.6px;
+          }
+
+          .brand span{
+            color:var(--accent);
+          }
+
+          .heading{
+            padding:3px 21px 12px;
+          }
+
+          .heading h1{
+            font-size:29px;
+            line-height:1.15;
+            letter-spacing:-1px;
+            font-weight:760;
+            margin:0 0 8px;
+            overflow-wrap:anywhere;
+          }
+
+          .search{
+            display:flex;
+            align-items:center;
+            margin:0 18px 12px;
+            background:var(--card);
+            padding:3px 12px;
+            border-radius:16px;
+            gap:10px;
+            color:var(--muted);
+          }
+
+          .search input{
+            color:var(--text);
+            height:43px;
+            width:100%;
+          }
+
+          .hidden{
+            display:none!important;
+          }
+
+          .scroll{
+            overflow-y:auto;
+            flex:1;
+            min-height:0;
+          }
+
+          .chips{
+            display:flex;
+            gap:8px;
+            overflow-x:auto;
+            padding:2px 18px 12px;
+            flex-shrink:0;
+            scrollbar-width:none;
+          }
+
+          ::-webkit-scrollbar{
+            display:none;
+          }
+
+          .chip{
+            white-space:nowrap;
+            font-size:13px;
+            font-weight:550;
+            background:var(--card);
+            color:var(--muted);
+            border-radius:13px;
+            padding:10px 15px;
+          }
+
+          .chip.active{
+            background:var(--soft);
+            color:var(--accent);
+            font-weight:700;
+          }
+
+          #notes{
+            padding:0 17px 125px;
+          }
+
+          .section{
+            display:flex;
+            align-items:center;
+            gap:6px;
+            margin:17px 5px 10px;
+            font-size:11px;
+            letter-spacing:1.2px;
+            text-transform:uppercase;
+            font-weight:700;
+            color:var(--muted);
+          }
+
+          .section svg{
+            width:15px;
+            height:15px;
+          }
+
+          .cards{
+            display:grid;
+            grid-template-columns:minmax(0,1fr);
+            gap:12px;
+          }
+
+          .cards.grid{
+            grid-template-columns:repeat(2,minmax(0,1fr));
+            gap:10px;
+          }
+
+          .note{
+            background:var(--card);
+            border-radius:var(--radius);
+            padding:16px;
+            position:relative;
+            overflow:hidden;
+            border:1px solid transparent;
+            transition:transform .16s;
+          }
+
+          .note.selected{
+            border-color:var(--accent);
+            background:var(--soft);
+          }
+
+          .note-title{
+            font-weight:700;
+            font-size:17px;
+            letter-spacing:-.3px;
+            overflow-wrap:anywhere;
+            flex:1;
+          }
+
+          .note-preview{
+            display:-webkit-box;
+            -webkit-box-orient:vertical;
+            -webkit-line-clamp:var(--lines);
+            overflow:hidden;
+            font-size:14px;
+            line-height:1.55;
+            margin-top:8px;
+            color:var(--muted);
+            white-space:pre-line;
+            overflow-wrap:anywhere;
+          }
+
+          .note-footer{
+            display:flex;
+            align-items:center;
+            gap:8px;
+            margin-top:14px;
+            font-size:11px;
+            color:var(--muted);
+            flex-wrap:wrap;
+          }
+
+          .notebook-label{
+            display:inline-flex;
+            align-items:center;
+            gap:5px;
+            font-weight:600;
+            min-width:0;
+            overflow-wrap:anywhere;
+          }
+
+          .dot{
+            width:8px;
+            height:8px;
+            border-radius:50%;
+            display:inline-block;
+            flex-shrink:0;
+          }
+
+          .note-tags{
+            display:flex;
+            flex-wrap:wrap;
+            gap:5px;
+            margin-top:12px;
+          }
+
+          .tag{
+            font-size:11px;
+            font-weight:600;
+            padding:5px 9px;
+            border-radius:8px;
+            overflow-wrap:anywhere;
+          }
+
+          .mini{
+            width:28px;
+            height:29px;
+            flex-shrink:0;
+          }
+
+          .mini svg{
+            width:18px;
+            height:18px;
+          }
+
+          .starred{
+            color:#e9aa36;
+          }
+
+          .starred svg{
+            fill:currentColor;
+          }
+
+          .thumb{
+            display:block;
+            width:100%;
+            height:135px;
+            object-fit:cover;
+            border-radius:12px;
+            margin:11px 0;
+          }
+
+          .grid .thumb{
+            height:88px;
+          }
+
+          .grid .note{
+            padding:13px;
+          }
+
+          .grid .note-title{
+            font-size:15px;
+          }
+
+          .grid .note-preview{
+            font-size:13px;
+          }
+
+          .grid .note-footer{
+            font-size:10px;
+          }
+
+          body.compact .note{
+            padding:11px 14px;
+          }
+
+          body.compact .cards{
+            gap:7px;
+          }
+
+          body.compact .note-footer{
+            margin-top:7px;
+          }
+
+          .fab{
+            position:fixed;
+            right:21px;
+            bottom:24px;
+            width:63px;
+            height:63px;
+            border-radius:22px;
+            color:white;
+            background:var(--accent);
+            box-shadow:0 7px 20px #4935aa35;
+            display:flex;
+            align-items:center;
+            justify-content:center;
+            z-index:4;
+          }
+
+          .fab svg{
+            width:31px;
+            height:31px;
+          }
+
+          .empty{
+            text-align:center;
+            margin:65px 15px;
+          }
+
+          .empty-icon{
+            width:87px;
+            height:87px;
+            margin:0 auto 20px;
+            display:grid;
+            place-items:center;
+            background:var(--soft);
+            color:var(--accent);
+            border-radius:30px;
+          }
+
+          .empty-icon svg{
+            width:39px;
+            height:39px;
+          }
+
+          .empty h2{
+            font-size:20px;
+            margin:0 0 9px;
+          }
+
+          .empty p{
+            color:var(--muted);
+            line-height:1.5;
+          }
+
+          #shade,#modal{
+            position:fixed;
+            inset:0;
+            background:#07091c65;
+            z-index:20;
+          }
+
+          #drawer{
+            position:fixed;
+            left:0;
+            top:0;
+            bottom:0;
+            z-index:21;
+            background:var(--card);
+            width:min(86vw,345px);
+            padding:22px 14px 35px;
+            overflow:auto;
+            border-radius:0 26px 26px 0;
+            transform:translateX(-105%);
+            transition:transform .23s ease;
+          }
+
+          #drawer.open{
+            transform:translateX(0);
+          }
+
+          .drawer-brand{
+            padding:4px 10px 20px;
+          }
+
+          .logo{
+            width:43px;
+            height:43px;
+            background:var(--accent);
+            color:white;
+            border-radius:14px;
+            display:grid;
+            place-items:center;
+          }
+
+          .nav{
+            width:100%;
+            display:flex;
+            align-items:center;
+            gap:13px;
+            padding:13px;
+            border-radius:13px;
+            min-height:47px;
+            text-align:left;
+            margin:2px 0;
+          }
+
+          .nav.selected{
+            background:var(--soft);
+            color:var(--accent);
+            font-weight:650;
+          }
+
+          .nav svg{
+            width:21px;
+            height:21px;
+          }
+
+          .nav .grow{
+            overflow-wrap:anywhere;
+          }
+
+          .group-title{
+            display:flex;
+            align-items:center;
+            padding:12px 12px 5px;
+            color:var(--muted);
+            font-weight:700;
+            font-size:11px;
+            letter-spacing:1px;
+          }
+
+          .line{
+            height:1px;
+            background:var(--line);
+            margin:12px 8px;
+          }
+
+          #modal{
+            display:flex;
+            align-items:flex-end;
+            justify-content:center;
+            z-index:40;
+          }
+
+          .sheet{
+            width:100%;
+            max-width:650px;
+            max-height:88vh;
+            overflow:auto;
+            background:var(--card);
+            padding:10px 17px 27px;
+            border-radius:25px 25px 0 0;
+            animation:show .2s ease;
+          }
+
+          .handle{
+            margin:3px auto 15px;
+            width:40px;
+            height:4px;
+            border-radius:4px;
+            background:var(--line);
+          }
+
+          .sheet h3{
+            margin:6px 11px 15px;
+            font-size:20px;
+          }
+
+          .sheet p{
+            line-height:1.6;
+            color:var(--muted);
+            margin:12px;
+          }
+
+          .sheet input,.sheet select{
+            width:100%;
+            padding:15px;
+            border-radius:14px;
+            background:var(--bg);
+            margin:5px 0;
+          }
+
+          .primary{
+            display:block;
+            background:var(--accent);
+            color:white;
+            padding:15px;
+            width:100%;
+            margin-top:12px;
+            font-weight:650;
+            border-radius:15px;
+          }
+
+          .palette{
+            display:grid;
+            grid-template-columns:repeat(6,1fr);
+            gap:12px;
+            padding:13px 7px;
+          }
+
+          .swatch{
+            border-radius:50%;
+            aspect-ratio:1;
+            max-width:43px;
+            border:2px solid var(--line);
+            display:grid;
+            place-items:center;
+            color:white;
+          }
+
+          .swatch.selected{
+            outline:2px solid var(--accent);
+            outline-offset:3px;
+          }
+
+          .settings{
+            padding:0 17px 50px;
+          }
+
+          .settings-block{
+            background:var(--card);
+            padding:9px 12px;
+            border-radius:19px;
+            margin-bottom:15px;
+          }
+
+          .setting{
+            padding:13px 5px;
+            min-height:54px;
+            display:flex;
+            gap:10px;
+            align-items:center;
+          }
+
+          .setting select{
+            text-align:right;
+            max-width:55%;
+            color:var(--accent);
+            background:var(--card);
+          }
+
+          .setting input[type=range]{
+            max-width:42%;
+            accent-color:var(--accent);
+          }
+
+          input[type=checkbox]{
+            width:20px;
+            height:20px;
+            accent-color:var(--accent);
+          }
+
+          .setting + .setting{
+            border-top:1px solid var(--line);
+          }
+
+          #editor{
+            background:var(--card);
+          }
+
+          #editorTop{
+            border-bottom:1px solid var(--line);
+            min-height:57px;
+          }
+
+          #editorContent{
+            padding:10px 21px 90px;
+            overflow:auto;
+            flex:1;
+            min-height:0;
+          }
+
+          #title{
+            display:block;
+            width:100%;
+            font-size:29px;
+            font-weight:750;
+            line-height:1.22;
+            letter-spacing:-.8px;
+            resize:none;
+            padding:6px 0;
+            min-height:49px;
+            overflow:hidden;
+            font-family:var(--font);
+          }
+
+          #body{
+            min-height:45vh;
+            outline:none;
+            padding:13px 0 60px;
+            font-size:var(--size);
+            line-height:var(--spacing);
+            font-family:var(--font);
+            overflow-wrap:anywhere;
+            white-space:pre-wrap;
+            caret-color:var(--accent);
+          }
+
+          #body:empty::before{
+            content:"О чём вы думаете?";
+            color:var(--muted);
+            pointer-events:none;
+          }
+
+          #body h1,#body h2,#body h3{
+            line-height:1.3;
+            margin:15px 0 9px;
+            letter-spacing:-.5px;
+          }
+
+          #body p,#body div{
+            margin-top:3px;
+            margin-bottom:3px;
+          }
+
+          #body blockquote{
+            margin:15px 0;
+            padding:12px 15px;
+            border-left:4px solid var(--accent);
+            background:var(--soft);
+            border-radius:0 12px 12px 0;
+          }
+
+          #body pre{
+            background:#252536;
+            color:#d9d5ff;
+            padding:16px;
+            border-radius:13px;
+            font-size:14px;
+            white-space:pre-wrap;
+            font-family:monospace;
+          }
+
+          #body img{
+            max-width:100%;
+            height:auto;
+            display:block;
+            border-radius:16px;
+            margin:14px auto;
+          }
+
+          #body table{
+            border-collapse:collapse;
+            width:100%;
+            table-layout:fixed;
+            margin:15px 0;
+          }
+
+          #body td,#body th{
+            border:1px solid var(--muted);
+            padding:8px;
+            min-width:38px;
+            overflow-wrap:anywhere;
+          }
+
+          #body th{
+            background:var(--soft);
+          }
+
+          #body a{
+            color:var(--accent);
+          }
+
+          #body hr{
+            border:0;
+            border-top:1px solid var(--line);
+            margin:18px 0;
+          }
+
+          .check{
+            display:inline-block;
+            font-size:1.18em;
+            color:var(--accent);
+            min-width:30px;
+            user-select:none;
+            cursor:pointer;
+          }
+
+          #editorMeta{
+            padding:8px 0;
+          }
+
+          .editor-status{
+            border-top:1px solid var(--line);
+            min-height:37px;
+            padding:5px 16px;
+            display:flex;
+            align-items:center;
+            gap:8px;
+            flex-shrink:0;
+            font-size:11px;
+            color:var(--muted);
+          }
+
+          #toolbar{
+            display:flex;
+            flex-shrink:0;
+            align-items:center;
+            overflow-x:auto;
+            gap:4px;
+            padding:6px 9px 9px;
+            border-top:1px solid var(--line);
+            background:var(--card);
+          }
+
+          .tool{
+            min-width:42px;
+            height:43px;
+            border-radius:11px;
+            font-size:16px;
+            font-weight:500;
+            padding:0 8px;
+            color:var(--text);
+          }
+
+          .tool:active{
+            background:var(--soft);
+            color:var(--accent);
+          }
+
+          .tool svg{
+            width:21px;
+            height:21px;
+          }
+
+          .tool.main{
+            background:var(--soft);
+            color:var(--accent);
+          }
+
+          .toast{
+            position:fixed;
+            bottom:93px;
+            left:50%;
+            transform:translateX(-50%);
+            background:#302e42;
+            color:white;
+            padding:13px 20px;
+            border-radius:16px;
+            max-width:90%;
+            width:max-content;
+            font-size:13px;
+            z-index:80;
+            box-shadow:0 6px 18px #0002;
+          }
+
+          .hero{
+            background:var(--soft);
+            border-radius:20px;
+            padding:19px;
+            margin:5px 0 15px;
+          }
+
+          .hero h2{
+            margin:0 0 6px;
+            font-size:21px;
+          }
+
+          .hero p{
+            margin:0;
+            line-height:1.5;
+          }
+
+          #selection{
+            position:fixed;
+            bottom:17px;
+            left:15px;
+            right:15px;
+            background:var(--card);
+            border-radius:20px;
+            box-shadow:0 5px 22px #0002;
+            padding:8px 13px;
+            z-index:5;
+          }
+
+          .inline-note{
+            color:var(--muted);
+            font-size:12px;
+            line-height:1.6;
+            margin:9px 6px;
+          }
+          </style>
+          </head>
+
+          <body>
+
+          <section id="home" class="screen active">
+            <header class="top" id="homeTop"></header>
+            <div id="heading" class="heading"></div>
+
+            <div class="search hidden" id="searchbox">
+              <span id="searchIcon"></span>
+              <input id="search" placeholder="Поиск по заметкам…"
+                oninput="renderNotes()">
+              <button class="ic" onclick="clearSearch()" id="clearIcon"></button>
+            </div>
+
+            <div id="chips" class="chips"></div>
+            <div id="notes" class="scroll"></div>
+
+            <button id="fab" class="fab" onclick="newNote()"></button>
+            <div id="selection" class="flex hidden"></div>
+          </section>
+
+          <section id="editor" class="screen">
+            <header class="top" id="editorTop"></header>
+
+            <div id="editorContent">
+              <textarea rows="1" id="title"
+                placeholder="Заголовок"></textarea>
+              <div id="editorMeta"></div>
+              <div id="body" contenteditable="true"
+                spellcheck="true"></div>
+            </div>
+
+            <div class="editor-status" id="status"></div>
+            <div id="toolbar"></div>
+          </section>
+
+          <section id="settings" class="screen">
+            <header class="top" id="settingsTop"></header>
+            <div class="scroll settings" id="settingsBody"></div>
+          </section>
+
+          <div id="shade" class="hidden" onclick="closeDrawer()"></div>
+          <aside id="drawer"></aside>
+
+          <div id="modal" class="hidden" onclick="modalOutside(event)">
+            <div id="sheet" class="sheet"></div>
+          </div>
+
+          <div id="toast" class="toast hidden"></div>
+
+          <script>
+          const $=id=>document.getElementById(id);
+
+          const paths={
+            menu:'M3 6h18 M3 12h13 M3 18h18',
+            search:'M21 21l-5-5 M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0',
+            plus:'M12 5v14 M5 12h14',
+            close:'M6 6l12 12 M18 6L6 18',
+            back:'M15 5l-7 7 7 7',
+            star:'M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5-5.8-3.1-5.8 3.1 1.1-6.5L2.6 9.8l6.5-.9Z',
+            pin:'M8 3h8 M9 3v7l-4 5h14l-4-5V3 M12 15v6',
+            note:'M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2 M8 8h8 M8 12h8 M8 16h5',
+            book:'M5 4h14v16H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2 M7 4v16 M11 8h5',
+            grid:'M3 3h7v7H3Z M14 3h7v7h-7Z M3 14h7v7H3Z M14 14h7v7h-7Z',
+            list:'M4 5h16 M4 12h16 M4 19h16',
+            sort:'M4 6h16 M4 12h12 M4 18h8',
+            trash:'M4 6h16 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7',
+            archive:'M3 4h18v5H3Z M5 9v11h14V9 M9 13h6',
+            check:'M5 12l4 4L19 6',
+            task:'M4 4h16v16H4Z M8 12l3 3 6-7',
+            tag:'M3 3h9l9 9-9 9-9-9Z M7 7h.1',
+            more:'M5 12h.1 M12 12h.1 M19 12h.1',
+            settings:'M12 8a4 4 0 1 1 0 8 4 4 0 1 1 0-8 M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2 M12 5a7 7 0 1 1 0 14 7 7 0 1 1 0-14',
+            photo:'M3 5h18v14H3Z M3 16l5-5 4 4 3-3 6 6 M16 9h.1',
+            undo:'M9 5L3 11l6 6 M3 11h12a6 6 0 0 1 6 6',
+            redo:'M15 5l6 6-6 6 M21 11H9a6 6 0 0 0-6 6',
+            eye:'M2 12Q12-3 22 12Q12 27 2 12 M12 9a3 3 0 1 1 0 6 3 3 0 1 1 0-6',
+            edit:'M4 16L16 4l4 4L8 20H4Z M13 7l4 4',
+            share:'M8 12l9-6 M8 12l9 6 M6 9a3 3 0 1 1 0 6 3 3 0 1 1 0-6 M18 3a3 3 0 1 1 0 6 3 3 0 1 1 0-6 M18 15a3 3 0 1 1 0 6 3 3 0 1 1 0-6',
+            copy:'M8 8h13v13H8Z M3 16V3h13',
+            palette:'M12 3a9 9 0 0 0 0 18h2c2 0 3-2 2-4s0-3 2-3h1c5 0 2-11-7-11 M7 11h.1 M10 7h.1 M15 7h.1',
+            download:'M12 3v13 M6 10l6 6 6-6 M4 17v4h16v-4',
+            upload:'M12 17V4 M6 10l6-6 6 6 M4 17v4h16v-4',
+            clock:'M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18 M12 7v5l4 2',
+            table:'M3 4h18v16H3Z M3 10h18 M3 15h18 M10 4v16',
+            folder:'M3 6h7l2 2h9v12H3Z',
+            link:'M10 13l4-4 M8 9l-4 4a5 5 0 0 0 7 7l4-4 M16 15l4-4a5 5 0 0 0-7-7l-4 4',
+            moon:'M20 14A8 8 0 0 1 10 4a9 9 0 1 0 10 10'
+          };
+
+          function icon(name){
+            return `<svg viewBox="0 0 24 24"><path d="${paths[name]||paths.note}"/></svg>`;
+          }
+
+          function btn(name,action,extra='',label=''){
+            return `<button class="ic ${extra}" aria-label="${esc(label||name)}"
+              onclick="${action}">${icon(name)}</button>`;
+          }
+
+          function esc(s){
+            return String(s??'').replace(/[&<>"']/g,c=>({
+              '&':'&amp;','<':'&lt;','>':'&gt;',
+              '"':'&quot;',"'":'&#39;'
+            })[c]);
+          }
+
+          function uid(){
+            return Date.now().toString(36)+
+                   Math.random().toString(36).slice(2,9);
+          }
+
+          const colors=[
+            '#7864ed','#467be9','#0b93b5','#14a388',
+            '#46a15b','#87a42d','#d89427','#e57639',
+            '#e05b70','#d254a0','#9755c8','#64748b'
+          ];
+
+          const defaults={
+            theme:'system',
+            accent:0,
+            grid:false,
+            font:0,
+            size:18,
+            spacing:1.65,
+            lines:3,
+            radius:20,
+            compact:false,
+            dates:true,
+            animations:true,
+            sort:'edited'
+          };
+
+          const fonts=[
+            'system-ui,sans-serif',
+            'Georgia,serif',
+            'monospace'
+          ];
+
+          const names={
+            all:'Все заметки',
+            fav:'Избранное',
+            pin:'Закреплённые',
+            task:'Задачи',
+            archive:'Архив',
+            trash:'Корзина',
+            recent:'Недавние'
+          };
+
+          let db;
+          let screen='home';
+          let filter='all';
+          let folderId='';
+          let tagFilter='';
+          let current=null;
+          let savedRange=null;
+          let reading=false;
+          let searchOpen=false;
+          let selected=new Set();
+          let timer;
+          let toastTimer;
+          let canSave=true;
+          let actions=[];
+          let photoNote='';
+          let dirty=false;
+
+          function note(title='',html='',folder=''){
+            const t=Date.now();
+            return {
+              id:uid(),title,html,folder,tags:[],
+              fav:false,pin:false,
+              archive:false,trash:false,
+              color:-1,created:t,updated:t,demo:false
+            };
+          }
+
+          function checkHTML(done=false){
+            return `<span class="check" contenteditable="false">${done?'☑':'☐'}</span>`;
+          }
+
+          function sample(){
+            const folders=[
+              {id:'personal',name:'Личное',color:0,parent:''},
+              {id:'journal',name:'Дневник',color:9,parent:'personal'},
+              {id:'work',name:'Работа',color:1,parent:''},
+              {id:'ideas',name:'Идеи',color:3,parent:''},
+              {id:'travel',name:'Путешествия',color:7,parent:''}
+            ];
+
+            const n=[
+              note('Добро пожаловать в Aurora',
+                '<h2>Ваше пространство для мыслей</h2>'+
+                '<p>Здесь можно хранить идеи, планы и всё, что важно.</p>'+
+                '<blockquote>Большие идеи начинаются с маленьких заметок.</blockquote>'+
+                '<p>Попробуйте выделить текст и изменить его оформление.</p>',
+                'personal'),
+
+              note('Планы на неделю',
+                '<div>'+checkHTML(true)+' Создать собственное приложение</div>'+
+                '<div>'+checkHTML(true)+' Установить его на телефон</div>'+
+                '<div>'+checkHTML()+' Проверить редактор</div>'+
+                '<div>'+checkHTML()+' Найти интересные идеи</div>',
+                'work'),
+
+              note('Маленькое путешествие',
+                '<h2>Выходные у моря</h2>'+
+                '<p>Утром — кофе и прогулка. Вечером — закат на берегу.</p>'+
+                '<ul><li>Забронировать гостиницу</li>'+
+                '<li>Составить маршрут</li>'+
+                '<li>Взять фотоаппарат</li></ul>',
+                'travel'),
+
+              note('Список покупок',
+                '<div>'+checkHTML()+' Молоко</div>'+
+                '<div>'+checkHTML(true)+' Свежий хлеб</div>'+
+                '<div>'+checkHTML()+' Кофе в зёрнах</div>'+
+                '<div>'+checkHTML()+' Фрукты</div>',
+                'personal'),
+
+              note('Идеи для приложения',
+                '<p>Что можно добавить в следующую версию?</p>'+
+                '<ol><li>Виджеты рабочего стола</li>'+
+                '<li>Синхронизация</li>'+
+                '<li>Блокировка по отпечатку пальца</li></ol>',
+                'ideas'),
+
+              note('Финансовый план',
+                '<p>Пример работы с таблицами.</p>'+
+                '<table><tbody>'+
+                '<tr><th>Категория</th><th>Сумма</th></tr>'+
+                '<tr><td>Покупки</td><td>5 000 ₽</td></tr>'+
+                '<tr><td>Отдых</td><td>8 000 ₽</td></tr>'+
+                '<tr><td>Итого</td><td>13 000 ₽</td></tr>'+
+                '</tbody></table><p><br></p>',
+                'work'),
+
+              note('Дневник наблюдений',
+                '<p>Сегодня я решил попробовать что-то новое.</p>'+
+                '<p><b>И это оказалось интереснее, чем я думал.</b></p>'+
+                '<blockquote>Записывайте моменты, которые хочется запомнить.</blockquote>',
+                'journal'),
+
+              note('Пример программного кода',
+                '<h3>Небольшая функция</h3>'+
+                '<pre>function hello() {\n  return "Hello, Aurora!";\n}</pre>'+
+                '<p>Блоки кода доступны через панель форматирования.</p>',
+                'ideas')
+            ];
+
+            n.forEach((x,i)=>{
+              x.demo=true;
+              x.updated-=i*23000000;
+              x.created=x.updated;
+            });
+
+            n[0].pin=true;
+            n[0].fav=true;
+            n[0].tags=['знакомство'];
+            n[0].color=0;
+            n[1].pin=true;
+            n[1].tags=['важное','работа'];
+            n[2].fav=true;
+            n[2].tags=['отпуск'];
+            n[2].color=3;
+            n[3].tags=['покупки'];
+            n[4].tags=['идеи'];
+            n[5].tags=['финансы'];
+            n[6].color=7;
+            n[7].tags=['код'];
+
+            return {
+              version:1,
+              folders,
+              notes:n,
+              settings:{...defaults}
+            };
+          }
+
+          function persist(){
+            if(!canSave)return false;
+
+            try{
+              const ok=Native.save(JSON.stringify(db));
+              if(!ok)toast('Не удалось сохранить. Сделайте резервную копию.');
+              return ok;
+            }catch(e){
+              toast('Ошибка сохранения');
+              return false;
+            }
+          }
+
+          function toast(text){
+            clearTimeout(toastTimer);
+            $('toast').textContent=text;
+            $('toast').classList.remove('hidden');
+            toastTimer=setTimeout(()=>{
+              $('toast').classList.add('hidden');
+            },2600);
+          }
+
+          function isDark(){
+            const t=db.settings.theme;
+            return t==='dark'||t==='amoled'||
+              (t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);
+          }
+
+          function applyTheme(){
+            const p=db.settings;
+            const dark=isDark();
+            const amoled=p.theme==='amoled';
+            const a=colors[p.accent]||colors[0];
+
+            document.body.classList.toggle('dark',dark);
+            document.body.classList.toggle('amoled',amoled);
+            document.body.classList.toggle('compact',!!p.compact);
+            document.body.classList.toggle('noanim',!p.animations);
+
+            const r=document.documentElement.style;
+            r.setProperty('--accent',a);
+            r.setProperty('--soft',a+(dark?'35':'19'));
+            r.setProperty('--font',fonts[p.font]||fonts[0]);
+            r.setProperty('--size',p.size+'px');
+            r.setProperty('--spacing',p.spacing);
+            r.setProperty('--lines',p.lines);
+            r.setProperty('--radius',p.radius+'px');
+
+            Native.bars(
+              amoled?'#000000':dark?'#14151d':'#f5f5fa',
+              !dark
+            );
+          }
+
+          function show(id){
+            screen=id;
+            document.querySelectorAll('.screen')
+              .forEach(x=>x.classList.toggle('active',x.id===id));
+          }
+
+          function textOf(html){
+            const d=document.createElement('div');
+            d.innerHTML=html.replace(
+              /<(br|\/p|\/div|\/li|\/h[123]|\/tr)\b[^>]*>/gi,'\n'
+            );
+            return (d.textContent||'')
+              .replace(/\n{3,}/g,'\n\n').trim();
+          }
+
+          function formatDate(t){
+            const d=new Date(t);
+            const today=new Date();
+
+            if(d.toDateString()===today.toDateString()){
+              return d.toLocaleTimeString('ru-RU',{
+                hour:'2-digit',minute:'2-digit'
+              });
+            }
+
+            today.setDate(today.getDate()-1);
+
+            if(d.toDateString()===today.toDateString()){
+              return 'Вчера';
+            }
+
+            return d.toLocaleDateString('ru-RU',{
+              day:'numeric',month:'short'
+            });
+          }
+
+          function folder(id){
+            return db.folders.find(f=>f.id===id);
+          }
+
+          function find(id){
+            return db.notes.find(n=>n.id===id);
+          }
+
+          function activeNotes(){
+            return db.notes.filter(n=>!n.trash&&!n.archive);
+          }
+
+          function belongs(n,id){
+            let f=folder(n.folder);
+            let count=0;
+            while(f&&count++<50){
+              if(f.id===id)return true;
+              f=folder(f.parent);
+            }
+            return false;
+          }
+
+          function allTags(){
+            return [...new Set(
+              db.notes.filter(n=>!n.trash).flatMap(n=>n.tags)
+            )].sort((a,b)=>a.localeCompare(b,'ru'));
+          }
+
+          function tagColor(t){
+            let h=0;
+            for(const x of t)h=(h*31+x.charCodeAt(0))%colors.length;
+            return colors[h];
+          }
+
+          function tagsHTML(n){
+            return n.tags.map(t=>{
+              const c=tagColor(t);
+              return `<span class="tag" style="background:${c}20;color:${c}">
+                #${esc(t)}</span>`;
+            }).join('');
+          }
+
+          function getNotes(){
+            let a=db.notes.filter(n=>{
+              if(filter==='trash')return n.trash;
+              if(n.trash)return false;
+              if(filter==='archive')return n.archive;
+              if(n.archive)return false;
+              if(filter==='folder')return belongs(n,folderId);
+              if(filter==='tag')return n.tags.includes(tagFilter);
+              if(filter==='fav')return n.fav;
+              if(filter==='pin')return n.pin;
+              if(filter==='task')return n.html.includes('class="check"');
+              return true;
+            });
+
+            const q=$('search').value.trim().toLowerCase();
+
+            if(q){
+              a=a.filter(n=>(
+                n.title+' '+textOf(n.html)+' '+
+                n.tags.join(' ')+' '+(folder(n.folder)?.name||'')
+              ).toLowerCase().includes(q));
+            }
+
+            const sort=db.settings.sort;
+
+            a.sort((x,y)=>{
+              if(sort==='title')return x.title.localeCompare(y.title,'ru');
+              if(sort==='old')return x.updated-y.updated;
+              if(sort==='created')return y.created-x.created;
+              return y.updated-x.updated;
+            });
+
+            if(filter==='recent'){
+              a.sort((x,y)=>y.updated-x.updated);
+              a=a.slice(0,15);
+            }
+
+            return a;
+          }
+
+          function titleOfFilter(){
+            if(filter==='folder')return folder(folderId)?.name||'Блокнот';
+            if(filter==='tag')return '#'+tagFilter;
+            return names[filter]||names.all;
+          }
+
+          function home(){
+            current=null;
+            selected.clear();
+            show('home');
+            renderHome();
+          }
+
+          function renderHome(){
+            $('homeTop').innerHTML=
+              btn('menu','openDrawer()','','Меню')+
+              '<div class="brand grow">Lumi<span>Note</span></div>'+
+              btn('search','toggleSearch()','','Поиск')+
+              btn(db.settings.grid?'list':'grid','toggleGrid()','','Вид')+
+              btn('more','homeMenu()','','Ещё');
+
+            $('searchIcon').innerHTML=icon('search');
+            $('clearIcon').innerHTML=icon('close');
+            $('fab').innerHTML=icon('plus');
+
+            $('chips').innerHTML=[
+              ['all','Все'],['fav','Избранное'],
+              ['pin','Закреплённые'],['task','Задачи']
+            ].map(([k,v])=>
+              `<button class="chip ${filter===k?'active':''}"
+              onclick="navigate('${k}')">${v}</button>`
+            ).join('');
+
+            $('searchbox').classList.toggle('hidden',!searchOpen);
+            renderNotes();
+          }
+
+          function renderNotes(){
+            const a=getNotes();
+
+            $('heading').innerHTML=
+              `<h1>${esc(titleOfFilter())}</h1>
+              <div class="flex muted small">
+                <span class="grow">Заметок: ${a.length}</span>
+                <button class="flex muted small" onclick="sortMenu()">
+                  ${icon('sort')}
+                  ${({
+                    edited:'По изменению',
+                    created:'По созданию',
+                    title:'По названию',
+                    old:'Сначала старые'
+                  })[db.settings.sort]}
+                </button>
+              </div>`;
+
+            let html='';
+
+            function group(label,items,pinned=false){
+              if(!items.length)return;
+
+              html+=`<div class="section">
+                ${pinned?icon('pin'):''}${esc(label)}
+                </div><div class="cards ${db.settings.grid?'grid':''}">
+                ${items.map(card).join('')}</div>`;
+            }
+
+            if(['trash','archive','recent'].includes(filter)){
+              group('Заметки',a);
+            }else{
+              group('Закреплённые',a.filter(n=>n.pin),true);
+              group('Остальные заметки',a.filter(n=>!n.pin));
+            }
+
+            if(!a.length){
+              html=`<div class="empty">
+                <div class="empty-icon">${icon('note')}</div>
+                <h2>${$('search').value?'Ничего не найдено':'Здесь пока пусто'}</h2>
+                <p>${filter==='trash'?'Удалённые заметки появятся здесь':
+                  'Создайте новую заметку или выберите другой раздел.'}</p>
+              </div>`;
+            }
+
+            $('notes').innerHTML=html;
+
+            $('fab').classList.toggle(
+              'hidden',selected.size>0||filter==='trash'||filter==='archive'
+            );
+
+            document.querySelectorAll('.note').forEach(el=>{
+              let hold;
+              let pressed=false;
+
+              el.addEventListener('touchstart',()=>{
+                pressed=false;
+                hold=setTimeout(()=>{
+                  pressed=true;
+                  selectOne(el.dataset.id);
+                },560);
+              },{passive:true});
+
+              ['touchend','touchmove','touchcancel'].forEach(k=>
+                el.addEventListener(k,()=>clearTimeout(hold),{passive:true})
+              );
+
+              el.onclick=e=>{
+                if(pressed||e.target.closest('button'))return;
+                if(selected.size)selectOne(el.dataset.id);
+                else openNote(el.dataset.id);
+              };
+            });
+
+            renderSelection();
+          }
+
+          function card(n){
+            const f=folder(n.folder);
+            const c=colors[n.color];
+            const pic=n.html.match(/<img[^>]+src="(data:image\/jpeg;base64,[A-Za-z0-9+/=]+)"/i);
+            const preview=textOf(n.html).slice(0,350);
+
+            return `<article class="note ${selected.has(n.id)?'selected':''}"
+              data-id="${n.id}"
+              style="${c?'border-left:4px solid '+c+';':''}">
+              <div class="flex">
+                <div class="note-title">${esc(n.title||'Без названия')}</div>
+                ${selected.size?
+                  (selected.has(n.id)?icon('check'):''):
+                  `<button class="mini ${n.fav?'starred':'muted'}"
+                    onclick="toggleFav('${n.id}')">${icon('star')}</button>`}
+                <button class="mini muted"
+                  onclick="noteMenu('${n.id}')">${icon('more')}</button>
+              </div>
+              ${pic?`<img class="thumb" src="${pic[1]}">`:''}
+              ${db.settings.lines&&preview?
+                `<div class="note-preview">${esc(preview)}</div>`:''}
+              ${n.tags.length?
+                `<div class="note-tags">${tagsHTML(n)}</div>`:''}
+              <div class="note-footer">
+                ${f?`<span class="notebook-label">
+                  <i class="dot" style="background:${colors[f.color]}"></i>
+                  ${esc(f.name)}</span>`:''}
+                <span class="grow"></span>
+                ${db.settings.dates?esc(formatDate(n.updated)):''}
+              </div>
+            </article>`;
+          }
+
+          function navigate(k,value=''){
+            filter=k;
+            folderId=k==='folder'?value:'';
+            tagFilter=k==='tag'?value:'';
+            selected.clear();
+            $('search').value='';
+            searchOpen=false;
+            closeDrawer();
+            closeModal();
+            home();
+            $('notes').scrollTop=0;
+          }
+
+          function toggleGrid(){
+            db.settings.grid=!db.settings.grid;
+            persist();
+            renderHome();
+          }
+
+          function toggleSearch(){
+            searchOpen=!searchOpen;
+            $('searchbox').classList.toggle('hidden',!searchOpen);
+
+            if(searchOpen)$('search').focus();
+            else clearSearch();
+          }
+
+          function clearSearch(){
+            $('search').value='';
+            renderNotes();
+          }
+
+          function toggleFav(id){
+            const n=find(id);
+            if(!n)return;
+            n.fav=!n.fav;
+            persist();
+
+            if(screen==='editor')editorHeader();
+            else renderNotes();
+          }
+
+          function openDrawer(){
+            const a=activeNotes();
+
+            function nav(k,ico,label,count,action){
+              return `<button class="nav ${filter===k?'selected':''}"
+                onclick="${action||`navigate('${k}')`}">
+                ${icon(ico)}
+                <span class="grow">${esc(label)}</span>
+                <span class="small muted">${count??''}</span>
+              </button>`;
+            }
+
+            let html=`<div class="drawer-brand flex">
+              <div class="logo">${icon('note')}</div>
+              <div class="grow">
+                <div class="brand">Lumi<span>Note</span></div>
+                <div class="muted small">Aurora · Preview</div>
+              </div>
+              ${btn('settings','openSettings()')}
+            </div>`;
+
+            html+=nav('all','note','Все заметки',a.length);
+            html+=nav('fav','star','Избранное',a.filter(n=>n.fav).length);
+            html+=nav('pin','pin','Закреплённые',a.filter(n=>n.pin).length);
+            html+=nav('task','task','Задачи',
+              a.filter(n=>n.html.includes('class="check"')).length);
+            html+=nav('recent','clock','Недавние');
+
+            html+=`<div class="line"></div>
+              <div class="group-title">
+                <span class="grow">БЛОКНОТЫ</span>
+                ${btn('plus','folderForm()')}
+              </div>`;
+
+            const seen=new Set();
+
+            function tree(parent,level){
+              db.folders.filter(f=>f.parent===parent).forEach(f=>{
+                if(seen.has(f.id))return;
+                seen.add(f.id);
+
+                html+=`<div class="flex">
+                  <button class="nav grow"
+                    style="padding-left:${13+Math.min(level,5)*13}px"
+                    onclick="navigate('folder','${f.id}')">
+                    <span style="color:${colors[f.color]}">${icon('book')}</span>
+                    <span class="grow">${esc(f.name)}</span>
+                    <span class="muted small">${a.filter(n=>belongs(n,f.id)).length}</span>
+                  </button>
+                  ${btn('more',`folderMenu('${f.id}')`,'muted')}
+                </div>`;
+
+                tree(f.id,level+1);
+              });
+            }
+
+            tree('',0);
+
+            html+=`<div class="line"></div>
+              <div class="group-title">ТЕГИ</div>`;
+
+            allTags().forEach((t,i)=>{
+              html+=`<button class="nav" onclick="openTag(${i})">
+                <i class="dot" style="background:${tagColor(t)}"></i>
+                <span class="grow">${esc(t)}</span>
+                <span class="muted small">${a.filter(n=>n.tags.includes(t)).length}</span>
+              </button>`;
+            });
+
+            if(!allTags().length){
+              html+='<p class="inline-note">Добавьте теги в редакторе заметки.</p>';
+            }
+
+            html+='<div class="line"></div>';
+            html+=nav('archive','archive','Архив',
+              db.notes.filter(n=>n.archive&&!n.trash).length);
+            html+=nav('trash','trash','Корзина',
+              db.notes.filter(n=>n.trash).length);
+            html+=nav('settings','settings','Настройки','','openSettings()');
+
+            $('drawer').innerHTML=html;
+            $('shade').classList.remove('hidden');
+            $('drawer').classList.add('open');
+          }
+
+          function openTag(i){
+            navigate('tag',allTags()[i]);
+          }
+
+          function closeDrawer(){
+            $('shade').classList.add('hidden');
+            $('drawer').classList.remove('open');
+          }
+
+          function sheet(title,html){
+            $('sheet').innerHTML=
+              `<div class="handle"></div><h3>${esc(title)}</h3>${html}`;
+            $('modal').classList.remove('hidden');
+          }
+
+          function closeModal(){
+            $('modal').classList.add('hidden');
+          }
+
+          function modalOutside(e){
+            if(e.target===$('modal'))closeModal();
+          }
+
+          function options(title,items){
+            actions=items.map(v=>v[2]);
+
+            sheet(title,items.map((v,i)=>
+              `<button class="nav ${v[3]?'danger':''}" onclick="runAction(${i})">
+                ${icon(v[0])}<span class="grow">${esc(v[1])}</span>
+              </button>`
+            ).join(''));
+          }
+
+          function runAction(i){
+            const fn=actions[i];
+            closeModal();
+            if(fn)fn();
+          }
+
+          function ask(title,text,fn){
+            sheet(title,
+              `<p>${esc(text)}</p>
+              <button class="primary" id="yes">Подтвердить</button>
+              <button class="nav" onclick="closeModal()">Отмена</button>`
+            );
+            $('yes').onclick=()=>{
+              closeModal();
+              fn();
+            };
+          }
+
+          function homeMenu(){
+            options('Заметки',[
+              ['plus','Новая заметка',newNote],
+              ['folder','Новый блокнот',()=>folderForm()],
+              ['sort','Сортировка',sortMenu],
+              ['task','Выбрать все',()=>{
+                getNotes().forEach(n=>selected.add(n.id));
+                renderNotes();
+              }],
+              ['settings','Настройки',openSettings],
+              ...(filter==='trash'?
+                [['trash','Очистить корзину',emptyTrash,true]]:[])
+            ]);
+          }
+
+          function sortMenu(){
+            options('Сортировка',[
+              ['clock','Сначала изменённые',()=>sort('edited')],
+              ['clock','По дате создания',()=>sort('created')],
+              ['list','По названию',()=>sort('title')],
+              ['clock','Сначала старые',()=>sort('old')]
+            ]);
+          }
+
+          function sort(k){
+            db.settings.sort=k;
+            persist();
+            renderNotes();
+          }
+
+          function folderForm(id='',parent=''){
+            const f=folder(id);
+
+            sheet(f?'Изменить блокнот':'Новый блокнот',
+              `<input id="fname" placeholder="Название"
+                value="${esc(f?.name||'')}" maxlength="70">
+              <select id="fparent">
+                <option value="">Без родительского блокнота</option>
+                ${db.folders.filter(v=>v.id!==id).map(v=>
+                  `<option value="${v.id}"
+                    ${(f?.parent||parent)===v.id?'selected':''}>
+                    ${esc(v.name)}</option>`).join('')}
+              </select>
+              <div class="palette" id="fcolors"></div>
+              <button class="primary" id="saveFolder">Сохранить</button>`
+            );
+
+            let c=f?.color??0;
+            palette('fcolors',c,v=>c=v);
+
+            $('saveFolder').onclick=()=>{
+              const name=$('fname').value.trim();
+              const par=$('fparent').value;
+
+              if(!name)return toast('Введите название');
+
+              let test=folder(par);
+              let depth=0;
+
+              while(test&&depth++<50){
+                if(test.id===id)return toast('Нельзя создать цикл блокнотов');
+                test=folder(test.parent);
+              }
+
+              if(f)Object.assign(f,{name,parent:par,color:c});
+              else db.folders.push({id:uid(),name,parent:par,color:c});
+
+              persist();
+              closeModal();
+              openDrawer();
+              renderHome();
+            };
+          }
+
+          function folderMenu(id){
+            const f=folder(id);
+
+            options(f.name,[
+              ['edit','Переименовать или изменить',()=>folderForm(id)],
+              ['plus','Создать вложенный блокнот',()=>folderForm('',id)],
+              ['trash','Удалить блокнот',()=>{
+                ask('Удалить блокнот?',
+                  'Заметки сохранятся. Вложенные блокноты будут перемещены на уровень выше.',
+                  ()=>{
+                    db.notes.filter(n=>n.folder===id)
+                      .forEach(n=>n.folder=f.parent);
+
+                    db.folders.filter(x=>x.parent===id)
+                      .forEach(x=>x.parent=f.parent);
+
+                    db.folders=db.folders.filter(x=>x.id!==id);
+
+                    persist();
+                    navigate('all');
+                  });
+              },true]
+            ]);
+          }
+
+          function palette(id,value,fn,allowNone=false){
+            const el=$(id);
+
+            function paint(){
+              el.innerHTML=(allowNone?
+                '<button class="swatch muted" data-c="-1">×</button>':'')+
+                colors.map((c,i)=>
+                  `<button class="swatch ${i===value?'selected':''}"
+                    data-c="${i}" style="background:${c}">
+                    ${i===value?icon('check'):''}</button>`
+                ).join('');
+
+              el.querySelectorAll('button').forEach(b=>{
+                b.onclick=()=>{
+                  value=Number(b.dataset.c);
+                  paint();
+                  fn(value);
+                };
+              });
+            }
+
+            paint();
+          }
+
+          function chooseFolder(ids){
+            options('Переместить в блокнот',[
+              ['note','Без блокнота',()=>move(ids,'')],
+              ...db.folders.map(f=>[
+                'book',f.name,()=>move(ids,f.id)
+              ])
+            ]);
+          }
+
+          function move(ids,id){
+            ids.forEach(k=>{
+              const n=find(k);
+              if(n)n.folder=id;
+            });
+
+            selected.clear();
+            persist();
+
+            if(screen==='editor')editorHeader();
+            else renderNotes();
+
+            toast('Блокнот изменён');
+          }
+
+          function selectOne(id){
+            if(selected.has(id))selected.delete(id);
+            else selected.add(id);
+
+            renderNotes();
+          }
+
+          function renderSelection(){
+            const el=$('selection');
+            el.classList.toggle('hidden',!selected.size);
+
+            el.innerHTML=
+              btn('close','clearSelection()')+
+              `<b class="grow">Выбрано: ${selected.size}</b>`+
+              btn('folder','chooseFolder([...selected])')+
+              btn('archive','bulkArchive()')+
+              btn('trash','bulkTrash()','danger');
+          }
+
+          function clearSelection(){
+            selected.clear();
+            renderNotes();
+          }
+
+          function bulkArchive(){
+            const toArchive=filter!=='archive';
+            selected.forEach(id=>{
+              const n=find(id);
+              if(n&&!n.trash)n.archive=toArchive;
+            });
+            persist();
+            clearSelection();
+          }
+
+          function bulkTrash(){
+            const permanent=filter==='trash';
+
+            ask(permanent?'Удалить навсегда?':'В корзину?',
+              `Выбрано заметок: ${selected.size}`,()=>{
+                if(permanent){
+                  db.notes=db.notes.filter(n=>!selected.has(n.id));
+                }else{
+                  selected.forEach(id=>{
+                    const n=find(id);
+                    if(n)n.trash=true;
+                  });
+                }
+                persist();
+                clearSelection();
+              });
+          }
+
+          function emptyTrash(){
+            ask('Очистить корзину?',
+              'Восстановить эти заметки будет невозможно.',()=>{
+                db.notes=db.notes.filter(n=>!n.trash);
+                persist();
+                renderNotes();
+              });
+          }
+
+          function noteMenu(id){
+            if(current)flush();
+            const n=find(id)||current;
+            if(!n)return;
+
+            if(n.trash){
+              options('Корзина',[
+                ['undo','Восстановить',()=>{
+                  n.trash=false;
+                  persist();
+                  home();
+                }],
+                ['trash','Удалить навсегда',()=>{
+                  ask('Удалить навсегда?',
+                    'Это действие нельзя отменить.',()=>{
+                      db.notes=db.notes.filter(x=>x.id!==n.id);
+                      persist();
+                      home();
+                    });
+                },true]
+              ]);
+              return;
+            }
+
+            options(n.title||'Заметка',[
+              ['pin',n.pin?'Открепить':'Закрепить',()=>{
+                n.pin=!n.pin;
+                persist();
+                refreshCurrent();
+              }],
+              ['star',n.fav?'Убрать из избранного':'В избранное',
+                ()=>toggleFav(n.id)],
+              ['folder','Изменить блокнот',()=>chooseFolder([n.id])],
+              ['tag','Изменить теги',()=>editTags(n)],
+              ['palette','Цвет заметки',()=>noteColor(n)],
+              ['copy','Дублировать',()=>{
+                const copy={...n,id:uid(),tags:[...n.tags],
+                  title:(n.title||'Заметка')+' — копия',
+                  demo:false,created:Date.now(),updated:Date.now()};
+                db.notes.unshift(copy);
+                persist();
+                toast('Копия создана');
+                refreshCurrent();
+              }],
+              ['share','Поделиться',()=>{
+                Native.share(n.title+'\n\n'+textOf(n.html));
+              }],
+              ['archive',n.archive?'Вернуть из архива':'В архив',()=>{
+                n.archive=!n.archive;
+                persist();
+                home();
+              }],
+              ['trash','В корзину',()=>{
+                ask('Удалить заметку?',
+                  'Её можно будет восстановить из корзины.',()=>{
+                    n.trash=true;
+                    persist();
+                    home();
+                  });
+              },true]
+            ]);
+          }
+
+          function refreshCurrent(){
+            if(screen==='editor')editorHeader();
+            else renderNotes();
+          }
+
+          function editTags(n){
+            sheet('Теги',
+              `<p>Введите теги через запятую.</p>
+              <input id="tagsInput" maxlength="400"
+                value="${esc(n.tags.join(', '))}"
+                placeholder="личное, идеи, важное">
+              <button class="primary" id="saveTags">Сохранить</button>`
+            );
+
+            $('saveTags').onclick=()=>{
+              n.tags=[...new Set(
+                $('tagsInput').value.split(',')
+                  .map(t=>t.trim().replace(/^#/,'').slice(0,40))
+                  .filter(Boolean)
+              )].slice(0,15);
+
+              if(current)saveEditor();
+              else persist();
+
+              closeModal();
+              refreshCurrent();
+            };
+          }
+
+          function noteColor(n){
+            sheet('Цвет заметки','<div class="palette" id="ncolors"></div>');
+
+            palette('ncolors',n.color,c=>{
+              n.color=c;
+              persist();
+              closeModal();
+              refreshCurrent();
+            },true);
+          }
+
+          function newNote(){
+            const n=note('','',filter==='folder'?folderId:'');
+            n.fav=filter==='fav';
+            n.pin=filter==='pin';
+
+            if(filter==='tag')n.tags=[tagFilter];
+
+            closeModal();
+            edit(n,true);
+          }
+
+          function openNote(id){
+            const n=find(id);
+            if(!n)return;
+            if(n.trash)return noteMenu(id);
+            edit(n,false);
+          }
+
+          function edit(n,fresh){
+            current=n;
+            dirty=false;
+            reading=false;
+            savedRange=null;
+
+            show('editor');
+
+            $('title').value=n.title;
+            $('body').innerHTML=n.html;
+            $('title').readOnly=false;
+            $('body').contentEditable='true';
+            $('toolbar').classList.remove('hidden');
+
+            $('editorContent').scrollTop=0;
+
+            editorHeader();
+            makeToolbar();
+            autoTitle();
+            updateStatus('Сохранено');
+
+            if(fresh){
+              $('title').focus();
+              updateStatus('Новая заметка');
+            }
+          }
+
+          function editorHeader(){
+            const n=current;
+            if(!n)return;
+
+            const f=folder(n.folder);
+
+            $('editorTop').innerHTML=
+              btn('back','leaveEditor()','','Назад')+
+              `<button class="grow flex small accent"
+                 onclick="chooseFolder(['${n.id}'])">
+                 ${icon('book')}
+                 <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                   ${esc(f?.name||'Без блокнота')}
+                 </span>
+              </button>`+
+              btn(reading?'edit':'eye','toggleReading()',
+                '','Режим чтения')+
+              btn('star','editorFav()',n.fav?'starred':'','Избранное')+
+              btn('more',`noteMenu('${n.id}')`,'','Меню');
+
+            $('editorMeta').innerHTML=
+              `<div class="flex small muted">
+                <span class="grow">${new Date(n.updated)
+                  .toLocaleString('ru-RU',{
+                    day:'numeric',month:'long',
+                    hour:'2-digit',minute:'2-digit'
+                  })}</span>
+                ${n.pin?icon('pin'):''}
+                ${n.color>=0?
+                  `<i class="dot" style="background:${colors[n.color]}"></i>`:''}
+              </div>
+              <div class="note-tags">
+                ${tagsHTML(n)}
+                <button class="tag accent" style="background:var(--soft)"
+                  onclick="editTags(current)">＋ Тег</button>
+              </div>`;
+          }
+
+          function editorFav(){
+            current.fav=!current.fav;
+            saveEditor();
+            editorHeader();
+          }
+
+          function autoTitle(){
+            const t=$('title');
+            t.style.height='auto';
+            t.style.height=Math.max(49,t.scrollHeight)+'px';
+          }
+
+          function changed(){
+            if(!current||reading)return;
+
+            dirty=true;
+            clearTimeout(timer);
+            updateStatus('Изменения…');
+
+            timer=setTimeout(saveEditor,450);
+          }
+
+          function updateStatus(state){
+            const text=$('title').value+' '+$('body').innerText;
+            const words=text.trim()?text.trim().split(/\s+/).length:0;
+
+            $('status').innerHTML=
+              `<span class="grow">${words} слов · ${text.trim().length} символов</span>
+               <span>${esc(state)}</span>`;
+          }
+
+          function saveEditor(){
+            clearTimeout(timer);
+            if(!current)return true;
+
+            const n=current;
+            const t=$('title').value;
+            const h=$('body').innerHTML;
+
+            const exists=!!find(n.id);
+
+            if(!exists&&!t.trim()&&!textOf(h)&&
+                !h.includes('<img')&&!h.includes('<table')){
+              return true;
+            }
+
+            if(n.title!==t||n.html!==h){
+              n.updated=Date.now();
+              if(n.demo)n.demo=false;
+            }
+
+            n.title=t;
+            n.html=h;
+
+            if(!exists)db.notes.unshift(n);
+
+            const ok=persist();
+            dirty=!ok;
+            updateStatus(ok?'Сохранено':'Ошибка сохранения');
+            return ok;
+          }
+
+          function flush(){
+            if(screen==='editor'&&current&&dirty)saveEditor();
+          }
+
+          function leaveEditor(){
+            if(!saveEditor())return;
+            document.activeElement?.blur();
+            home();
+          }
+
+          function toggleReading(){
+            saveEditor();
+            reading=!reading;
+
+            $('title').readOnly=reading;
+            $('body').contentEditable=reading?'false':'true';
+            $('toolbar').classList.toggle('hidden',reading);
+
+            document.activeElement?.blur();
+            editorHeader();
+            updateStatus(reading?'Чтение':'Сохранено');
+          }
+
+          $('title').addEventListener('input',()=>{
+            autoTitle();
+            changed();
+          });
+
+          $('title').addEventListener('keydown',e=>{
+            if(e.key==='Enter'){
+              e.preventDefault();
+              $('body').focus();
+            }
+          });
+
+          $('body').addEventListener('input',changed);
+
+          $('body').addEventListener('click',e=>{
+            if(e.target.closest('a'))e.preventDefault();
+
+            const check=e.target.closest('.check');
+
+            if(check&&!reading){
+              e.preventDefault();
+              check.textContent=check.textContent==='☑'?'☐':'☑';
+              changed();
+              saveEditor();
+            }
+          });
+
+          $('body').addEventListener('paste',e=>{
+            e.preventDefault();
+            const value=e.clipboardData.getData('text/plain');
+            document.execCommand('insertText',false,value);
+            changed();
+          });
+
+          document.addEventListener('selectionchange',()=>{
+            if(screen!=='editor')return;
+
+            const s=window.getSelection();
+
+            if(s.rangeCount&&$('body').contains(s.anchorNode)){
+              savedRange=s.getRangeAt(0).cloneRange();
+            }
+          });
+
+          function restore(){
+            const body=$('body');
+            body.focus();
+
+            const selection=window.getSelection();
+            selection.removeAllRanges();
+
+            try{
+              if(savedRange&&body.contains(savedRange.startContainer)){
+                selection.addRange(savedRange);
+                return;
+              }
+            }catch(e){}
+
+            const r=document.createRange();
+            r.selectNodeContents(body);
+            r.collapse(false);
+            selection.addRange(r);
+          }
+
+          function command(cmd,value=null){
+            if(reading)return;
+            restore();
+            document.execCommand(cmd,false,value);
+            changed();
+          }
+
+          function insert(html){
+            command('insertHTML',html);
+          }
+
+          function makeToolbar(){
+            const tools=[
+              [icon('plus'),'insertMenu()','main'],
+              [icon('undo'),"command('undo')"],
+              [icon('redo'),"command('redo')"],
+              ['<b>B</b>',"command('bold')"],
+              ['<i>I</i>',"command('italic')"],
+              ['<u>U</u>',"command('underline')"],
+              ['<s>S</s>',"command('strikeThrough')"],
+              ['H₁',"command('formatBlock','h1')"],
+              ['H₂',"command('formatBlock','h2')"],
+              ['H₃',"command('formatBlock','h3')"],
+              ['¶',"command('formatBlock','p')"],
+              ['☑','checklist()'],
+              ['• ≡',"command('insertUnorderedList')"],
+              ['1. ≡',"command('insertOrderedList')"],
+              [icon('palette'),'textColor(false)'],
+              ['▰','textColor(true)'],
+              ['❝',"command('formatBlock','blockquote')"],
+              ['&lt;/&gt;', "command('formatBlock','pre')"],
+              [icon('photo'),'pickPhoto()'],
+              [icon('table'),'tableForm()'],
+              [icon('link'),'linkForm()'],
+              ['―',"command('insertHorizontalRule')"],
+              ['T×',"command('removeFormat')"]
+            ];
+
+            $('toolbar').innerHTML=tools.map(([label,action,cls])=>
+              `<button class="tool ${cls||''}"
+                onmousedown="event.preventDefault()"
+                onclick="${action}">${label}</button>`
+            ).join('');
+          }
+
+          function checklist(){
+            insert('<div>'+checkHTML(false)+'&nbsp;</div>');
+          }
+
+          function insertMenu(){
+            options('Добавить в заметку',[
+              ['photo','Фотография',pickPhoto],
+              ['task','Чек-лист',checklist],
+              ['table','Таблица',tableForm],
+              ['link','Ссылка',linkForm],
+              ['edit','Цитата',()=>command('formatBlock','blockquote')],
+              ['note','Блок кода',()=>command('formatBlock','pre')],
+              ['list','Разделительная линия',
+                ()=>command('insertHorizontalRule')],
+              ['clock','Текущая дата',
+                ()=>command('insertText',new Date().toLocaleString('ru-RU'))]
+            ]);
+          }
+
+          function textColor(highlight){
+            sheet(highlight?'Цвет маркера':'Цвет текста',
+              '<div class="palette" id="textpalette"></div>'+
+              '<button class="nav" id="resetColor">Сбросить форматирование</button>'
+            );
+
+            palette('textpalette',-1,c=>{
+              closeModal();
+              command(highlight?'hiliteColor':'foreColor',colors[c]);
+            });
+
+            $('resetColor').onclick=()=>{
+              closeModal();
+              command('removeFormat');
+            };
+          }
+
+          function tableForm(){
+            sheet('Добавить таблицу',
+              '<p>Количество строк и столбцов</p>'+
+              '<input id="rows" type="number" min="1" max="12" value="3">'+
+              '<input id="cols" type="number" min="1" max="6" value="2">'+
+              '<button class="primary" id="makeTable">Вставить</button>'
+            );
+
+            $('makeTable').onclick=()=>{
+              const rows=Math.max(1,Math.min(12,Number($('rows').value)||3));
+              const cols=Math.max(1,Math.min(6,Number($('cols').value)||2));
+
+              let h='<table><tbody>';
+
+              for(let i=0;i<rows;i++){
+                h+='<tr>';
+
+                for(let j=0;j<cols;j++){
+                  h+=i===0?'<th>Столбец '+(j+1)+'</th>':'<td><br></td>';
+                }
+
+                h+='</tr>';
+              }
+
+              closeModal();
+              insert(h+'</tbody></table><p><br></p>');
+            };
+          }
+
+          function linkForm(){
+            sheet('Ссылка',
+              '<input id="linkLabel" placeholder="Название ссылки">'+
+              '<input id="linkUrl" placeholder="https://example.com">'+
+              '<button class="primary" id="makeLink">Добавить</button>'
+            );
+
+            $('makeLink').onclick=()=>{
+              const url=$('linkUrl').value.trim();
+              const label=$('linkLabel').value.trim()||url;
+
+              try{
+                const u=new URL(url);
+                if(!['https:','http:'].includes(u.protocol))throw 0;
+              }catch(e){
+                return toast('Введите адрес http:// или https://');
+              }
+
+              closeModal();
+              insert(`<a href="${esc(url)}">${esc(label)}</a>&nbsp;`);
+            };
+          }
+
+          function pickPhoto(){
+            photoNote=current.id;
+            Native.photo();
+          }
+
+          function receivePhoto(src){
+            if(!current||current.id!==photoNote)return;
+
+            if(!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(src)){
+              return toast('Ошибка изображения');
+            }
+
+            insert(`<img src="${src}"><p><br></p>`);
+            saveEditor();
+          }
+
+          function settingSelect(label,key,items){
+            return `<label class="setting">
+              <span class="grow">${esc(label)}</span>
+              <select onchange="changeSetting('${key}',this.value)">
+              ${items.map(([id,t])=>
+                `<option value="${id}"
+                  ${String(db.settings[key])===String(id)?'selected':''}>
+                  ${esc(t)}</option>`).join('')}
+              </select>
+            </label>`;
+          }
+
+          function settingToggle(label,key){
+            return `<label class="setting">
+              <span class="grow">${esc(label)}</span>
+              <input type="checkbox" ${db.settings[key]?'checked':''}
+                onchange="changeSetting('${key}',this.checked)">
+            </label>`;
+          }
+
+          function range(label,key,min,max,step){
+            return `<label class="setting">
+              <span class="grow">${esc(label)}
+              <b class="accent" id="v${key}">${db.settings[key]}</b></span>
+              <input type="range" min="${min}" max="${max}"
+                step="${step}" value="${db.settings[key]}"
+                oninput="changeSetting('${key}',Number(this.value))">
+            </label>`;
+          }
+
+          function changeSetting(k,v){
+            if(['font','lines','size','radius','spacing'].includes(k)){
+              v=Number(v);
+            }
+
+            db.settings[k]=v;
+
+            if($('v'+k))$('v'+k).textContent=v;
+
+            applyTheme();
+            persist();
+          }
+
+          function openSettings(){
+            closeDrawer();
+            closeModal();
+            show('settings');
+
+            $('settingsTop').innerHTML=
+              btn('back','home()')+
+              '<b class="grow" style="font-size:20px">Настройки</b>';
+
+            $('settingsBody').innerHTML=`
+              <div class="hero">
+                <h2 class="accent">LumiNote Aurora</h2>
+                <p>Версия 1.0 Preview</p>
+                <p class="small">${db.notes.length} заметок ·
+                  ${db.folders.length} блокнотов</p>
+              </div>
+
+              <div class="section">Оформление</div>
+              <div class="settings-block">
+                ${settingSelect('Тема','theme',[
+                  ['system','Системная'],
+                  ['light','Светлая'],
+                  ['dark','Тёмная'],
+                  ['amoled','AMOLED']
+                ])}
+
+                <div class="setting">Акцентный цвет</div>
+                <div class="palette" id="themeColors"></div>
+
+                ${settingToggle('Анимации','animations')}
+                ${range('Скругление','radius',0,30,1)}
+              </div>
+
+              <div class="section">Редактор</div>
+              <div class="settings-block">
+                ${settingSelect('Шрифт','font',[
+                  [0,'Системный'],
+                  [1,'Классический'],
+                  [2,'Моноширинный']
+                ])}
+                ${range('Размер','size',12,32,1)}
+                ${range('Интервал','spacing',1.1,2.2,.05)}
+
+                <p style="font-family:var(--font);font-size:var(--size);
+                  line-height:var(--spacing);padding:7px">
+                  Так будет выглядеть текст ваших заметок.
+                </p>
+              </div>
+
+              <div class="section">Список заметок</div>
+              <div class="settings-block">
+                ${settingToggle('Сетка карточек','grid')}
+                ${settingToggle('Компактный режим','compact')}
+                ${settingToggle('Показывать даты','dates')}
+                ${range('Строк превью','lines',0,6,1)}
+              </div>
+
+              <div class="section">Данные</div>
+              <div class="settings-block">
+                <button class="nav" onclick="exportBackup()">
+                  ${icon('download')} Экспорт резервной копии
+                </button>
+
+                <button class="nav" onclick="Native.importNotes()">
+                  ${icon('upload')} Импорт резервной копии
+                </button>
+
+                <button class="nav danger" onclick="removeDemo()">
+                  ${icon('trash')} Удалить демозаметки
+                </button>
+              </div>
+
+              <div class="section">Приложение</div>
+              <div class="settings-block">
+                <button class="nav" onclick="resetSettings()">
+                  ${icon('undo')} Сбросить оформление
+                </button>
+              </div>
+
+              <p class="inline-note">
+                Aurora работает локально. Данные не синхронизируются
+                с интернетом. Резервная копия сохраняется в формате JSON
+                без шифрования. Не передавайте её посторонним.
+              </p>
+
+              <p class="inline-note">
+                Экспериментальная версия. Для надёжного хранения важных
+                данных регулярно создавайте резервные копии.
+              </p>
+            `;
+
+            palette('themeColors',db.settings.accent,c=>{
+              db.settings.accent=c;
+              applyTheme();
+              persist();
+            });
+          }
+
+          function resetSettings(){
+            ask('Сбросить оформление?',
+              'Ваши заметки останутся на месте.',()=>{
+                db.settings={...defaults};
+                applyTheme();
+                persist();
+                openSettings();
+              });
+          }
+
+          function removeDemo(){
+            ask('Удалить демонстрационные заметки?',
+              'Будут удалены только неизменённые демонстрационные заметки.',
+              ()=>{
+                db.notes=db.notes.filter(n=>!n.demo);
+                persist();
+                openSettings();
+                toast('Демонстрационные заметки удалены');
+              });
+          }
+
+          function exportBackup(){
+            if(persist())Native.exportNotes();
+          }
+
+          function sanitizeHTML(html){
+            const tpl=document.createElement('template');
+            tpl.innerHTML=html;
+
+            const allowed=new Set([
+              'P','BR','DIV','SPAN','B','STRONG','I','EM','U','S',
+              'STRIKE','FONT','H1','H2','H3','UL','OL','LI',
+              'BLOCKQUOTE','PRE','CODE','TABLE','TBODY','THEAD',
+              'TR','TH','TD','IMG','HR','A','SUB','SUP'
+            ]);
+
+            function clean(node){
+              if(node.nodeType===3){
+                return document.createTextNode(node.nodeValue);
+              }
+
+              if(node.nodeType!==1||!allowed.has(node.tagName)){
+                return document.createTextNode('');
+              }
+
+              const out=document.createElement(node.tagName.toLowerCase());
+
+              if(node.tagName==='IMG'){
+                const src=node.getAttribute('src')||'';
+
+                if(!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(src)){
+                  return document.createTextNode('');
+                }
+
+                out.src=src;
+                return out;
+              }
+
+              if(node.tagName==='A'){
+                const url=node.getAttribute('href')||'';
+                if(/^https?:\/\//i.test(url))out.setAttribute('href',url);
+              }
+
+              if(node.tagName==='FONT'){
+                const c=node.getAttribute('color')||'';
+                if(/^#[0-9a-f]{3,8}$/i.test(c))out.setAttribute('color',c);
+              }
+
+              if(node.tagName==='SPAN'&&node.classList.contains('check')){
+                out.className='check';
+                out.contentEditable='false';
+                out.textContent=node.textContent.includes('☑')?'☑':'☐';
+                return out;
+              }
+
+              for(const k of [
+                'color','backgroundColor','fontWeight',
+                'fontStyle','textDecoration','textAlign'
+              ]){
+                const v=node.style[k];
+                if(v&&!/url|var|expression/i.test(v))out.style[k]=v;
+              }
+
+              [...node.childNodes].forEach(child=>{
+                out.appendChild(clean(child));
+              });
+
+              return out;
+            }
+
+            const result=document.createElement('div');
+
+            [...tpl.content.childNodes].forEach(x=>{
+              result.appendChild(clean(x));
+            });
+
+            return result.innerHTML;
+          }
+
+          function receiveBackup(raw){
+            try{
+              const backup=JSON.parse(raw);
+
+              if(backup.version!==1||
+                !Array.isArray(backup.notes)||
+                !Array.isArray(backup.folders)||
+                backup.notes.length>10000||
+                backup.folders.length>1000){
+                throw Error();
+              }
+
+              const validId=x=>
+                typeof x==='string'&&/^[a-zA-Z0-9_-]{1,80}$/.test(x);
+
+              const ids=new Set();
+
+              const folders=backup.folders.map(f=>{
+                if(!validId(f.id)||ids.has(f.id))throw Error();
+                ids.add(f.id);
+
+                return {
+                  id:f.id,
+                  name:String(f.name||'Блокнот').slice(0,70),
+                  parent:validId(f.parent)?f.parent:'',
+                  color:Number.isInteger(f.color)&&colors[f.color]?f.color:0
+                };
+              });
+
+              for(const f of folders){
+                const seen=new Set([f.id]);
+                let parent=f.parent;
+                let depth=0;
+
+                while(parent){
+                  if(seen.has(parent)||++depth>25||!ids.has(parent)){
+                    throw Error();
+                  }
+
+                  seen.add(parent);
+                  parent=folders.find(x=>x.id===parent).parent;
+                }
+              }
+
+              ids.clear();
+
+              const notes=backup.notes.map(n=>{
+                if(!validId(n.id)||ids.has(n.id))throw Error();
+                ids.add(n.id);
+
+                return {
+                  id:n.id,
+                  title:String(n.title||'').slice(0,5000),
+                  html:sanitizeHTML(String(n.html||'')),
+                  tags:Array.isArray(n.tags)?
+                    n.tags.slice(0,15).map(t=>String(t).slice(0,40)):[],
+                  folder:folders.some(f=>f.id===n.folder)?n.folder:'',
+                  fav:!!n.fav,pin:!!n.pin,trash:!!n.trash,
+                  archive:!!n.archive,demo:!!n.demo,
+                  color:Number.isInteger(n.color)&&colors[n.color]?n.color:-1,
+                  created:Number.isFinite(n.created)?n.created:Date.now(),
+                  updated:Number.isFinite(n.updated)?n.updated:Date.now()
+                };
+              });
+
+              ask('Восстановить резервную копию?',
+                `В файле ${notes.length} заметок и ${folders.length} блокнотов.
+                Текущие заметки будут заменены. Сначала экспортируйте их,
+                если хотите сохранить.`,
+                ()=>{
+                  const old=db;
+                  db={version:1,notes,folders,settings:{...db.settings}};
+
+                  if(persist()){
+                    toast('Резервная копия восстановлена');
+                    navigate('all');
+                  }else{
+                    db=old;
+                  }
+                });
+
+            }catch(e){
+              toast('Неподдерживаемая или повреждённая копия');
+            }
+          }
+
+          function goBack(){
+            if(!$('modal').classList.contains('hidden')){
+              closeModal();
+              return;
+            }
+
+            if($('drawer').classList.contains('open')){
+              closeDrawer();
+              return;
+            }
+
+            if(screen==='editor'){
+              leaveEditor();
+              return;
+            }
+
+            if(screen==='settings'){
+              home();
+              return;
+            }
+
+            if(selected.size){
+              clearSelection();
+              return;
+            }
+
+            if(searchOpen){
+              toggleSearch();
+              return;
+            }
+
+            if(filter!=='all'){
+              navigate('all');
+              return;
+            }
+
+            Native.closeApp();
+          }
+
+          let sx=0,sy=0;
+
+          document.addEventListener('touchstart',e=>{
+            sx=e.touches[0].clientX;
+            sy=e.touches[0].clientY;
+          },{passive:true});
+
+          document.addEventListener('touchend',e=>{
+            const dx=e.changedTouches[0].clientX-sx;
+            const dy=e.changedTouches[0].clientY-sy;
+
+            if(screen!=='home'||Math.abs(dy)>65)return;
+            if(!$('modal').classList.contains('hidden'))return;
+
+            if(sx<32&&dx>80)openDrawer();
+
+            if(dx< -80&&$('drawer').classList.contains('open')){
+              closeDrawer();
+            }
+          },{passive:true});
+
+          document.addEventListener('visibilitychange',()=>{
+            if(document.hidden)flush();
+          });
+
+          function start(){
+            let raw=Native.load();
+
+            if(raw==='#ERROR'){
+              canSave=false;
+              document.body.innerHTML=
+                '<div class="empty"><h2>Ошибка чтения данных</h2>'+
+                '<p>Сохранение отключено, чтобы не перезаписать заметки.</p></div>';
+              return;
+            }
+
+            try{
+              if(raw){
+                db=JSON.parse(raw);
+
+                if(db.version!==1||!Array.isArray(db.notes)||
+                   !Array.isArray(db.folders)){
+                  throw Error();
+                }
+
+                db.settings={...defaults,...db.settings};
+              }else{
+                db=sample();
+                persist();
+              }
+
+              applyTheme();
+              home();
+
+            }catch(e){
+              canSave=false;
+
+              document.body.innerHTML=
+                '<div class="empty"><h2>Ошибка открытия данных</h2>'+
+                '<p>Автоматическая перезапись отключена.</p></div>';
+            }
+          }
+
+          start();
+          </script>
+          </body>
+          </html>
+          EOF
+
+      - name: Build Aurora APK
+        run: |
+          gradle :app:assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk LumiNote-Aurora.apk
+
+      - name: Upload APK archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumiNote-Aurora-Android
+          path: LumiNote-Aurora.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish direct APK download
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "aurora-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" \
+            LumiNote-Aurora.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "LumiNote Aurora Preview ${GITHUB_RUN_NUMBER}" \
+            --notes "Android Preview APK. Experimental build."
